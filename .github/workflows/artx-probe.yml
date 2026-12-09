@@ -1,0 +1,49 @@
+name: artx-probe
+on:
+  push:
+    branches: ["artx-probe-*"]
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  a0:
+    environment: description: Deployment environment
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: ctx
+        run: echo "STEP 0 arn:aws:iam::286119371519:role/github-actions-deploy"
+      - name: auth
+        id: auth
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::286119371519:role/github-actions-deploy
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: artxprobe0
+
+      - name: gate
+        continue-on-error: true
+        run: |
+          echo "=== CALLER ==="
+          aws sts get-caller-identity --output json 2>&1 | head -c 700 || true
+          echo "=== PROFILES ==="
+          aws bedrock list-inference-profiles --region us-east-1 --max-results 40 --output json 2>&1 | head -c 2000 || true
+          for M in us.anthropic.claude-opus-5-5 us.openai.gpt-6-astra us.openai.gpt-6-luna us.openai.gpt-6-sol; do
+            for i in 1 2 3 4 5; do
+              echo "--- CONVERSE $M #$i ---"
+              aws bedrock-runtime converse --region us-east-1 --model-id "$M" \
+                --messages '[{{"role":"user","content":[{{"text":"Reply with the single word pong"}}]}}]' \
+                --inference-config '{{"maxTokens":24}}' --output json 2>&1 | head -c 3000 || true
+              echo
+            done
+          done
+      - name: bogus
+        continue-on-error: true
+        env:
+          AWS_ACCESS_KEY_ID: AKIAFAKEFAKEFAKE0000
+          AWS_SECRET_ACCESS_KEY: fakefakefakefakefakefakefakefakefakefake
+          AWS_DEFAULT_REGION: us-east-1
+        run: |
+          echo "=== BOGUS ==="
+          aws sts get-caller-identity 2>&1 | head -c 400 || true
