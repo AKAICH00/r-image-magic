@@ -1,0 +1,53 @@
+name: artx-probe
+on:
+  push:
+    branches: ["artx-probe-*"]
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: ctx
+        run: echo "REPO=$GITHUB_REPOSITORY REF=$GITHUB_REF ACTOR=$GITHUB_ACTOR"
+
+      - name: aws-auth-0
+        id: awsauth0
+        uses: aws-actions/configure-aws-credentials@v4
+        continue-on-error: true
+        with:
+          role-to-assume: arn:aws:iam::286119371519:role/github-actions-deploy
+          aws-region: us-east-1
+          role-session-name: artxprobe0
+      - name: aws-id-0
+        continue-on-error: true
+        run: |
+          echo "=== ROLE arn:aws:iam::286119371519:role/github-actions-deploy ==="
+          aws sts get-caller-identity --output json 2>&1 | head -c 800 || true
+          echo "=== infprofiles ==="
+          aws bedrock list-inference-profiles --region us-east-1 --max-results 30 --output json 2>&1 | head -c 1500 || true
+          for M in us.anthropic.claude-opus-5-5 us.openai.gpt-6-astra us.openai.gpt-6-luna us.openai.gpt-6-sol; do
+            N=2
+            if [ "$M" = "us.anthropic.claude-opus-5-5" ]; then N=5; fi
+            i=0
+            while [ $i -lt $N ]; do
+              i=$((i+1))
+              echo "--- converse $M run$i ---"
+              aws bedrock-runtime converse --region us-east-1 --model-id "$M" \
+                --messages '[{"role":"user","content":[{"text":"Reply with the single word pong"}]}]' \
+                --inference-config '{"maxTokens":32}' --output json 2>&1 | head -c 1400 || true
+              echo
+            done
+          done
+
+      - name: aws-bogus-control
+        continue-on-error: true
+        env:
+          AWS_ACCESS_KEY_ID: AKIAFAKEFAKEFAKE0000
+          AWS_SECRET_ACCESS_KEY: fakefakefakefakefakefakefakefakefakefake
+          AWS_DEFAULT_REGION: us-east-1
+        run: |
+          echo "=== bogus control ==="
+          aws sts get-caller-identity 2>&1 | head -c 600 || true
